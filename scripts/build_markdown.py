@@ -159,23 +159,44 @@ def render_markdown(data, include_modules=True):
     return "\n\n".join(sections).rstrip() + "\n"
 
 
+def _extract_asset_roots(argv):
+    roots, cleaned = [], []
+    i = 0
+    while i < len(argv):
+        arg = argv[i]
+        if arg == '--asset-root':
+            if i + 1 >= len(argv):
+                raise SystemExit('--asset-root 需要一个目录参数')
+            roots.append(argv[i + 1])
+            i += 2
+            continue
+        if arg.startswith('--asset-root='):
+            roots.append(arg.split('=', 1)[1])
+            i += 1
+            continue
+        cleaned.append(arg)
+        i += 1
+    return cleaned, roots
+
+
 def main():
-    if len(sys.argv) != 3:
+    args, asset_roots = _extract_asset_roots(sys.argv[1:])
+    if len(args) != 2:
         print(__doc__)
         sys.exit(1)
-    with open(sys.argv[1], "r", encoding="utf-8") as file:
+    with open(args[0], "r", encoding="utf-8") as file:
         data = json.load(file)
-    base_dirs = [os.path.dirname(os.path.abspath(sys.argv[2])),
-                 os.path.dirname(os.path.abspath(sys.argv[1])), os.getcwd()]
+    base_dirs = [os.path.dirname(os.path.abspath(args[1])),
+                 os.path.dirname(os.path.abspath(args[0])), os.getcwd()]
     prior_issues = list(data.get("media_issues") or [])
     media_module = _load_media_module()
     data, media_issues = media_module.prepare_media_assets(
-        data, base_dirs, allowed_roots=base_dirs)
+        data, base_dirs, allowed_roots=base_dirs, asset_roots=asset_roots)
     data["media_issues"] = media_module.dedupe_media_issues(prior_issues + media_issues)
     markdown = render_markdown(data)
-    with open(sys.argv[2], "w", encoding="utf-8", newline="\n") as file:
+    with open(args[1], "w", encoding="utf-8", newline="\n") as file:
         file.write(markdown)
-    print(f"已生成 Markdown：{sys.argv[2]}")
+    print(f"已生成 Markdown：{args[1]}")
     print(f"  段数：{len(data.get('segments') or [])}（复用统一分析数据）")
 
 
