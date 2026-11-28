@@ -1,8 +1,8 @@
-# 阅读辅助 Skill（Reading Accessibility）V4.0
+# 阅读辅助 Skill（Reading Accessibility）V4.2
 
 面向“阅读困难”的文本辅助工具（非医学诊断）。Agent 负责全文语义分析与阅读策略，Python 负责切分、校验、保真、统计与复核状态，HTML 只负责呈现与交互。
 
-V4.0 精简日常入口与按需参考文件，Markdown/HTML 共用一次 `route_text()` 结构化结果，并彻底移除固定底部导航及关联计算。保留 V3.2.x 的语义规则、复核、标题层级、emphasis、原文逐字恢复、三主题与移动端能力。
+V4.2 加入离线 KaTeX 公式渲染与图片/字体自包含内联，单文件 HTML 可独立离线使用。V4.0 精简日常入口与按需参考文件，Markdown/HTML 共用一次 `route_text()` 结构化结果，并彻底移除固定底部导航及关联计算。保留 V3.2.x 的语义规则、复核、标题层级、emphasis、原文逐字恢复、三主题与移动端能力。
 
 ## 阅读策略与统计
 
@@ -48,7 +48,8 @@ reading_accessibility/
 ├── SKILL.md
 ├── references/   routing.md（语义）· transforms.md（变换/Markdown）· reader.md（HTML）· attention_model.md（ACS 调试）
 ├── assets/       attention_map_template.md · focus_version_template.md · reader_template.html
-├── scripts/      acs.py · analyze.py · fidelity_check.py · build_reader.py · build_markdown.py
+│                 vendor/katex/（katex.min.js · katex.min.css · fonts/*.woff2 · LICENSE）
+├── scripts/      acs.py · analyze.py · fidelity_check.py · build_reader.py · build_markdown.py · media.py
 └── tests/
     ├── run_tests.py                    # 单元与静态验收；用例运行时构造
     └── browser_test.mjs                # 浏览器交互验收；产物仅写系统临时目录
@@ -68,6 +69,8 @@ node tests/browser_test.mjs   # 需本机 Chrome/Edge；可用 CHROME_PATH 指�
 ```
 
 浏览器测试使用 Node 内置 WebSocket 和 Chrome DevTools Protocol，不依赖 Playwright、Selenium 或 npm 第三方包。它执行真实鼠标、键盘、触摸事件，读取 computed style，检查三主题对比度、标题层级、原文 diff、无残留切换、色差区间和 390px 移动端布局，并输出截图。
+
+生成的 HTML 会把图片、KaTeX（含 CSS、JS 与字体）全部内联为自包含文件，因此体积较大（单文件通常数百 KB），但复制或单独发送后可完全离线使用，不发起任何外部网络请求；公式由仓库内置 `assets/vendor/katex` 渲染，不使用 CDN。Markdown 同样内联图片、输出 `$$LaTeX$$` 与普通 Markdown 表格。
 
 ## 验证与开发路径
 

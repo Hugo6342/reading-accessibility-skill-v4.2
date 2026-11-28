@@ -80,6 +80,12 @@
   .formula-fallback{font-family:Consolas,monospace;font-size:.92em;white-space:pre-wrap;word-break:break-all;display:inline-block;padding:2px 6px;background:var(--control-bg);border-radius:4px}
   .formula-block .formula-fallback{display:block;padding:8px 10px}
   .formula-source{display:none}
+  .formula-unavailable{margin:4px 0;padding:8px 10px;border:1px dashed var(--skip-border);border-radius:4px;background:var(--control-bg)}
+  .formula-error{font-size:.86em;color:var(--muted);margin-bottom:4px}
+  .formula-latex,.formula-block .formula-fallback{font-family:Consolas,monospace;font-size:.92em;white-space:pre-wrap;word-break:break-word;display:inline-block;padding:2px 6px;background:var(--control-bg);border-radius:4px}
+  .figure-unavailable{padding:10px 12px;border:1px dashed var(--skip-border);border-radius:4px;color:var(--muted);font-size:.9em;background:var(--control-bg)}
+  .formula-block .katex-display{max-width:100%;overflow-x:auto;overflow-y:hidden;margin:0}
+  .formula-inline .katex{font-size:1.05em}
   .block strong{font-weight:700;color:inherit}
   .block[data-pri="精读"] strong{color:var(--em-fg)}
   .sent{padding:1px 2px;border-radius:2px;-webkit-box-decoration-break:clone;box-decoration-break:clone;scroll-margin-top:calc(var(--header-height) + 8px);scroll-margin-bottom:var(--bottom-gap)}
@@ -105,6 +111,8 @@
   @media(max-width:600px){main{padding:14px 10px var(--bottom-gap)}.toolbar{gap:4px}.toolbar label{font-size:.75em}.skip-fold>summary{flex-wrap:wrap;gap:2px 8px}}
   @media(prefers-reduced-motion:reduce){*{transition:none!important;scroll-behavior:auto!important}}
 </style>
+<!-- 离线 KaTeX 样式（字体已内联为 data URI） -->
+<style>__KATEX_CSS__</style>
 </head>
 <body>
 <header>
@@ -122,6 +130,8 @@
   </div>
 </header>
 <main id="root"></main>
+<!-- 离线 KaTeX（仓库内置，无 CDN） -->
+<script>__KATEX_JS__</script>
 <script>
 const DATA=__READER_DATA__;
 const root=document.getElementById('root');
@@ -181,119 +191,74 @@ function appendEmphasized(parent,text,offset,emphasis){
     else parent.appendChild(document.createTextNode(text.slice(a,b)));
   }
 }
-function latexToMathml(latex){
-  // 与 scripts/media.py 保持一致的极小转换器;失败返回 null 由调用方回退为可复制文本
-  try{
-    const src=String(latex).trim();
-    if(!src||src.includes('\\begin{align')||src.includes('&'))return null;
-    const greek={alpha:'α',beta:'β',gamma:'γ',delta:'δ',epsilon:'ε',theta:'θ',lambda:'λ',mu:'μ',nu:'ν',pi:'π',rho:'ρ',sigma:'σ',phi:'φ',chi:'χ',psi:'ψ',omega:'ω',Gamma:'Γ',Delta:'Δ',Theta:'Θ',Lambda:'Λ',Pi:'Π',Sigma:'Σ',Phi:'Φ',Psi:'Ψ',Omega:'Ω'};
-    const ops={pm:'±',times:'×',cdot:'·',le:'≤',ge:'≥',ne:'≠',approx:'≈',infty:'∞',propto:'∝'};
-    const fns=['int','sum','prod','lim','log','ln','sin','cos','tan','exp','max','min'];
-    function readGroup(f,i){
-      if(f[i]==='{')i++;
-      let depth=1,st=i;
-      while(i<f.length){
-        if(f[i]==='{')depth++;
-        else if(f[i]==='}'){depth--;if(depth===0)return [f.slice(st,i),i+1]}
-        i++;
-      }
-      return [null,i];
-    }
-    function esc(s){return s.replace(/&/g,'&amp;').replace(/</g,'&lt;')}
-    function parse(f){
-      let out='',i=0;
-      while(i<f.length){
-        const c=f[i];
-        if(c===' '){i++;continue}
-        if(c==='\\'){
-          const m=f.slice(i).match(/^\\([a-zA-Z]+)(\{)?/);
-          if(!m){i++;continue}
-          const name=m[1];i+=m[0].length;
-          if(m[2]){
-            const [grp,ni]=readGroup(f,i);i=ni;
-            if(grp===null)return null;
-            // 组内多元素时包 mrow,保证 mfrac/msqrt 子元素结构合法
-            const wrapRow=(s)=>s&&s.includes('</mo><')||s.includes('</mi><')||s.includes('</mn><')?'<mrow>'+s+'</mrow>':s;
-            if(name==='frac'){
-              const [grp2,ni2]=readGroup(f,i);i=ni2;
-              if(grp2===null)return null;
-              const num=parse(grp),den=parse(grp2);
-              if(num===null||den===null)return null;
-              out+='<mfrac>'+wrapRow(num)+wrapRow(den)+'</mfrac>';
-            }else if(name==='sqrt'){
-              const inner=parse(grp);if(inner===null)return null;
-              out+='<msqrt>'+wrapRow(inner)+'</msqrt>';
-            }else{
-              const inner=parse(grp);if(inner===null)return null;
-              out+='<mrow>'+inner+'</mrow>';
-            }
-            continue;
-          }
-          if(name in greek)out+='<mi>'+greek[name]+'</mi>';
-          else if(name in ops)out+='<mo>'+ops[name]+'</mo>';
-          else if(fns.includes(name))out+='<mo>'+name+'</mo>';
-          else if(name==='left'||name==='right'){if(i<f.length&&'.([|'.includes(f[i]))i++}
-          else if(name===','){}
-          else out+='<mi>'+esc(name)+'</mi>';
-          continue;
-        }
-        if(c>='0'&&c<='9'){const m=f.slice(i).match(/^[0-9.]+/);out+='<mn>'+m[0]+'</mn>';i+=m[0].length;continue}
-        if(/[a-zA-Z]/.test(c)){const m=f.slice(i).match(/^[a-zA-Z]+/);out+='<mi>'+m[0]+'</mi>';i+=m[0].length;continue}
-        if(c==='^'||c==='_'){
-          i++;
-          let inner;
-          if(f[i]==='{'){const [grp,ni]=readGroup(f,i);if(grp===null)return null;i=ni;inner=parse(grp)}
-          else{const m=f.slice(i).match(/^[0-9a-zA-Z]+/);if(!m)return null;inner=(/[a-zA-Z]/.test(m[0])?'<mi>':'<mn>')+m[0]+(/[a-zA-Z]/.test(m[0])?'</mi>':'</mn>');i+=m[0].length}
-          if(inner===null||!out)return null;
-          const tag=c==='^'?'msup':'msub';
-          // 取最后一个完整元素(<tag>...</tag>)作为 base;残缺时返回 null 触发回退
-          const closeIdx=out.lastIndexOf('</');
-          if(closeIdx<0)return null;
-          const openIdx=out.lastIndexOf('<',closeIdx-1);
-          if(openIdx<0)return null;
-          const base=out.slice(openIdx);
-          if(!/^<[a-z]+>[\s\S]*<\/[a-z]+>$/.test(base))return null;
-          out=out.slice(0,openIdx)+'<'+tag+'>'+base+inner+'</'+tag+'>';
-          continue;
-        }
-        if('=<>+-*/'.includes(c)){out+='<mo>'+c+'</mo>';i++;continue}
-        if('()[]|,'.includes(c)){out+='<mo>'+c+'</mo>';i++;continue}
-        i++;
-      }
-      return out||null;
-    }
-    return parse(src);
-  }catch(e){return null}
+function renderLatexSource(el,latex){
+  // 原始 LaTeX 保底：默认隐藏，保证可复制与保真。
+  if(!latex)return;
+  const src=document.createElement('code');
+  src.className='formula-source';
+  src.textContent=latex;
+  src.setAttribute('aria-hidden','true');
+  el.appendChild(src);
+}
+function renderFormulaUnavailable(el,error,latex){
+  // 明确失败状态：绝不静默丢内容，也不输出半截公式。
+  const box=document.createElement('div');
+  box.className='formula-block formula-unavailable';
+  const msg=document.createElement('div');msg.className='formula-error';
+  msg.textContent='公式无法排版：'+(error||'未知错误');
+  box.appendChild(msg);
+  if(latex){
+    const code=document.createElement('code');code.className='formula-fallback';code.textContent=latex;
+    box.appendChild(code);
+  }
+  el.appendChild(box);
+}
+function renderLatexFallback(el,latex,error){
+  renderFormulaUnavailable(el,latex?error||'LaTeX 解析失败':error,latex);
 }
 function renderFormula(el,b){
-  const wrap=document.createElement('div');wrap.className='formula '+(b.form==='latex_block'?'formula-block':'formula-inline');
-  let mathml=null;
-  if(b.form==='mathml'&&b.mathml)mathml=b.mathml;
-  else if(b.latex)mathml=latexToMathml(b.latex);
-  if(mathml){
-    const m=document.createElementNS('http://www.w3.org/1998/Math/MathML','math');
-    m.setAttribute('display',b.form==='latex_block'?'block':'inline');
-    m.innerHTML=mathml;
-    wrap.appendChild(m);
-  }else{
-    const fb=document.createElement('span');fb.className='formula-fallback';
-    fb.textContent=b.latex||b.mathml||b.alt||'';
-    wrap.appendChild(fb);
+  if(b.media_status==='unavailable'){
+    renderFormulaUnavailable(el,b.media_error||'公式数据不可用',b.latex);
+    return;
   }
-  if(b.alt||b.latex)wrap.setAttribute('aria-label',b.alt||b.latex);
-  if(b.alt){wrap.title=b.alt}
-  el.appendChild(wrap);
-  // 原始源保底:保证可复制与保真
-  if(mathml&&(b.latex||b.mathml)){
-    const src=document.createElement('code');src.className='formula-source';src.textContent=b.latex||b.mathml;
-    src.setAttribute('aria-hidden','true');el.appendChild(src);
+  const latex=b.latex||'';
+  if(!latex){
+    renderFormulaUnavailable(el,'缺少 LaTeX 源',null);
+    return;
+  }
+  try{
+    const target=document.createElement('div');
+    target.className='formula '+(b.form==='latex_block'?'formula-block':'formula-inline');
+    katex.render(latex,target,{
+      displayMode:b.form==='latex_block',
+      throwOnError:true,
+      strict:'ignore',
+      trust:false,
+      output:'htmlAndMathml'
+    });
+    el.appendChild(target);
+    renderLatexSource(el,latex);
+  }catch(error){
+    renderLatexFallback(el,latex,error.message);
   }
 }
+function renderImageUnavailable(el,error,caption){
+  const box=document.createElement('div');box.className='figure-unavailable';
+  box.textContent='图表无法显示：'+(error||'图片加载失败');
+  if(caption){const cap=document.createElement('div');cap.className='table-caption';cap.textContent=caption;box.appendChild(cap)}
+  el.appendChild(box);
+}
+function replaceWithUnavailableFigure(el,img,error,caption){
+  const fig=img.closest('figure');if(fig)fig.remove();
+  renderImageUnavailable(el,error,caption);
+}
 function renderImage(el,b){
+  if(b.media_status==='unavailable'){renderImageUnavailable(el,b.media_error||'图片数据不可用',b.caption);return}
   const fig=document.createElement('figure');fig.className='figure';
   const img=document.createElement('img');img.src=b.src;img.alt=b.alt||'';
   if(b.width)img.style.maxWidth=b.width+'px';
   img.loading='lazy';img.decoding='async';
+  img.onerror=()=>replaceWithUnavailableFigure(el,img,b.media_error,b.caption);
   img.addEventListener('click',()=>{if(img.classList.contains('zoomed')){img.classList.remove('zoomed')}else{img.classList.add('zoomed')}});
   fig.appendChild(img);
   if(b.caption){const cap=document.createElement('figcaption');cap.textContent=b.caption;fig.appendChild(cap)}

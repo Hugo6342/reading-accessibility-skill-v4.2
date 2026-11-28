@@ -8,12 +8,27 @@ reader_template.html 渲染。内容类型(kind)与语义角色(role)、阅读�
 
 零依赖,仅标准库。
 """
+import base64
+import copy
+import mimetypes
+import os
 import re
+from pathlib import Path
 
 KINDS = {"text", "image", "table", "formula"}
 
 # 公式源形态
 FORMULA_FORMS = {"latex_inline", "latex_block", "mathml", "unicode"}
+
+# 允许内联的本地图片扩展名与 MIME。
+IMAGE_EXTENSIONS = {
+    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".bmp", ".avif", ".ico",
+}
+IMAGE_MIME = {
+    ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+    ".gif": "image/gif", ".webp": "image/webp", ".svg": "image/svg+xml",
+    ".bmp": "image/bmp", ".avif": "image/avif", ".ico": "image/x-icon",
+}
 
 
 def normalize_media_block(raw):
@@ -30,9 +45,14 @@ def normalize_media_block(raw):
         src = out.get("src")
         if not src:
             return out, "image without src"
-        # 只允许 data: URI 或本地相对路径,禁止运行时联网
-        if not (src.startswith("data:image/") or _is_relative_path(src)):
-            return out, "image src must be data URI or relative path"
+        # 只允许 data: URI 或本地图片路径（相对或绝对），禁止运行时联网。
+        if src.startswith("data:image/"):
+            pass
+        elif _is_remote_url(src):
+            return out, "不支持在线图片（离线限制）：%s" % src
+        elif not _is_local_image_path(src):
+            return out, "图片必须是 data URI 或本地图片路径（%s）：%s" % (
+                "/".join(sorted(IMAGE_EXTENSIONS)), src)
         out.setdefault("alt", "")
         out.setdefault("caption", None)
 
@@ -63,6 +83,114 @@ def _is_relative_path(src):
     if re.match(r"^[a-zA-Z]:[\\/]", src) or src.startswith("/"):
         return False
     return bool(re.match(r"^[\w./~-]+$", src))
+
+
+def _is_remote_url(src):
+    """http(s) 或协议相对外链一律视为需要联网。"""
+    return bool(re.match(r"^(?:https?:)?//", src, re.IGNORECASE))
+
+
+def _is_local_image_path(src):
+    """本地图片路径：相对或绝对，但必须有受支持的图片扩展名。"""
+    if _is_remote_url(src) or re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*://", src):
+        return False
+    ext = os.path.splitext(src)[1].lower()
+    return ext in IMAGE_EXTENSIONS
+
+
+def _image_path_candidates(src, base_dirs):
+    """按优先级列出可能的本地路径：绝对路径直接使用，相对路径依次拼接 base_dirs。"""
+    src_path = Path(src)
+    if src_path.is_absolute() or re.match(r"^[a-zA-Z]:[\\/]", src):
+        return [src_path]
+    candidates = []
+    for base in base_dirs:
+        candidates.append(Path(base) / src)
+    return candidates
+
+
+def _read_as_data_uri(path):
+    ext = path.suffix.lower()
+    if ext not in IMAGE_EXTENSIONS:
+        return None, "不支持的图片格式：%s" % path.name
+    mime = IMAGE_MIME.get(ext) or mimetypes.guess_type(str(path))[0]
+    if not mime or not mime.startswith("image/"):
+        return None, "不支持的图片格式：%s" % path.name
+    try:
+        payload = path.read_bytes()
+    except OSError as exc:
+        return None, "图片读取失败：%s" % exc
+    encoded = base64.b64encode(payload).decode("ascii")
+    return "data:%s;base64,%s" % (mime, encoded), None
+
+
+def prepare_media_assets(data, base_dirs=None):
+    """深拷贝 route 数据，把图片块解析并内联为 data URI。
+
+    返回 (new_data, issues)。issues 记录无法内联的图片，供 HTML / Markdown 明确提示。
+    绝不把失败图片降级为普通文本块，避免出现莫名的 [图1] 占位。
+    """
+    out_data = copy.deepcopy(data)
+    base_dirs = [Path(p) for p in (base_dirs or []) if p is not None]
+    issues = []
+
+    for seg in out_data.get("segments") or []:
+        for block in seg.get("blocks") or []:
+            if block.get("kind") != "image":
+                continue
+            original_src = block.get("src") or ""
+            # 上游已判定不可用（例如非法外链）时保留原因，不重复解析。
+            if block.get("media_status") == "unavailable" and block.get("media_error"):
+                issues.append(_media_issue(block, original_src, block["media_error"]))
+                continue
+            if original_src.startswith("data:image/"):
+                block["media_status"] = "ready"
+                continue
+            if _is_remote_url(original_src):
+                error = "不支持在线图片（离线限制）：%s" % original_src
+                block["media_status"] = "unavailable"
+                block["media_error"] = error
+                issues.append(_media_issue(block, original_src, error))
+                continue
+            if not _is_local_image_path(original_src):
+                error = "不支持的图片格式：%s" % original_src
+                block["media_status"] = "unavailable"
+                block["media_error"] = error
+                issues.append(_media_issue(block, original_src, error))
+                continue
+
+            candidates = _image_path_candidates(original_src, base_dirs)
+            found = next((c for c in candidates if c.is_file()), None)
+            if found is None:
+                error = "图片文件不存在：%s" % original_src
+                block["media_status"] = "unavailable"
+                block["media_error"] = error
+                issues.append(_media_issue(block, original_src, error))
+                continue
+
+            data_uri, error = _read_as_data_uri(found)
+            if error:
+                block["media_status"] = "unavailable"
+                block["media_error"] = error
+                issues.append(_media_issue(block, original_src, error))
+                continue
+
+            block["src"] = data_uri
+            block["media_status"] = "ready"
+            block["media_error"] = None
+
+    return out_data, issues
+
+
+def _media_issue(block, src, error):
+    return {
+        "kind": "image",
+        "src": src,
+        "error": error,
+        "caption": block.get("caption"),
+        "alt": block.get("alt"),
+    }
+
 
 
 def latex_to_mathml(latex):

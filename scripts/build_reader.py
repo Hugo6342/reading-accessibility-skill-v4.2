@@ -18,10 +18,57 @@ import sys
 import os
 import json
 import re
+import base64
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_TEMPLATE = os.path.join(HERE, '..', 'assets', 'reader_template.html')
+KATEX_DIR = os.path.join(HERE, '..', 'assets', 'vendor', 'katex')
 SENT_SPLIT = re.compile(r'([。！？；.!?])')
+
+
+def _load_media_module():
+    import importlib.util as _ilu
+    path = os.path.join(HERE, 'media.py')
+    spec = _ilu.spec_from_file_location('media', path)
+    module = _ilu.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _inline_katex_fonts(css, fonts_dir):
+    """把 KaTeX CSS 中的 fonts/*.woff2 引用替换为 data URI，保证 HTML 自包含。"""
+    def repl(match):
+        name = match.group(1).strip().strip('"\'')
+        if '/' in name:
+            name = name.rsplit('/', 1)[-1]
+        path = os.path.join(fonts_dir, name)
+        if not os.path.isfile(path):
+            return match.group(0)
+        with open(path, 'rb') as fh:
+            encoded = base64.b64encode(fh.read()).decode('ascii')
+        mime = 'font/woff2' if name.lower().endswith('.woff2') else 'font/woff'
+        return 'url(data:%s;base64,%s)' % (mime, encoded)
+
+    css = re.sub(r'url\((?:\./)?fonts/([^)]+)\)', repl, css)
+    # 仓库只保留 woff2，删除未内联的 woff/ttf 回退，避免引用不存在的文件。
+    css = re.sub(
+        r',\s*url\((?:\./)?fonts/[^)]+\.(?:woff|ttf)\)\s*format\("(?:woff|truetype)"\)',
+        '', css)
+    return css
+
+
+def load_katex_assets():
+    """读取内置离线 KaTeX 的 CSS（字体已内联）与 JS。"""
+    css_path = os.path.join(KATEX_DIR, 'katex.min.css')
+    js_path = os.path.join(KATEX_DIR, 'katex.min.js')
+    if not os.path.isfile(css_path) or not os.path.isfile(js_path):
+        raise FileNotFoundError('缺少内置 KaTeX 资源：%s' % KATEX_DIR)
+    with open(css_path, 'r', encoding='utf-8') as fh:
+        css = _inline_katex_fonts(fh.read(), os.path.join(KATEX_DIR, 'fonts'))
+    with open(js_path, 'r', encoding='utf-8') as fh:
+        js = fh.read()
+    return {'css': css, 'js': js}
+
 
 
 def split_sentences(text):
@@ -43,7 +90,11 @@ def build_data_from_text(text, title="阅读辅助", analysis=None):
         _am = _ilu.module_from_spec(_spec); _spec.loader.exec_module(_am)
         result = _am.route_text(text, analysis=analysis)
         result["title"] = title
-        result.pop("_meta", None)
+        meta = result.pop("_meta", None) or {}
+        diagnostic = meta.get("diagnostic") or {}
+        media = diagnostic.get("media") or {}
+        if media.get("issues"):
+            result["media_issues"] = media["issues"]
         return result
     except Exception:
         import traceback as _tb
@@ -62,14 +113,19 @@ def build_data_from_text(text, title="阅读辅助", analysis=None):
                 "segments": segments, "original_text": text, "conservative": True}
 
 
-def inject(template_html, data):
-    """把 data 以 JSON 形式注入模板的 __READER_DATA__ 占位符。"""
+def inject(template_html, data, katex_assets=None):
+    """把 data 注入 __READER_DATA__，并把离线 KaTeX 的 CSS/JS 注入模板占位符。"""
     # 用 json.dumps(ensure_ascii=False) 后再转义 </script> 防止破出脚本块
     raw = json.dumps(data, ensure_ascii=False)
     safe = raw.replace('</script>', '<\\/script>')
     if '__READER_DATA__' not in template_html:
         raise ValueError("模板中未找到 __READER_DATA__ 占位符")
-    return template_html.replace('__READER_DATA__', safe)
+    result = template_html.replace('__READER_DATA__', safe)
+    if '__KATEX_CSS__' in result or '__KATEX_JS__' in result:
+        assets = katex_assets if katex_assets is not None else load_katex_assets()
+        result = result.replace('__KATEX_CSS__', assets['css'])
+        result = result.replace('__KATEX_JS__', assets['js'])
+    return result
 
 
 def main():
@@ -103,12 +159,21 @@ def main():
 
     with open(tpl_path, 'r', encoding='utf-8') as f:
         template = f.read()
+
+    data_dir = os.getcwd() if args[0] == '--from-text' else os.path.dirname(os.path.abspath(args[0]))
+    base_dirs = [os.path.dirname(os.path.abspath(out_path)), data_dir, os.getcwd()]
+    prior_issues = list(data.get('media_issues') or [])
+    data, media_issues = _load_media_module().prepare_media_assets(data, base_dirs)
+    data['media_issues'] = prior_issues + media_issues
+
     html = inject(template, data)
     with open(out_path, 'w', encoding='utf-8') as f:
         f.write(html)
     print(f"已生成 HTML 阅读器：{out_path}")
     print(f"  段数：{len(data.get('segments', []))}  模式：{data.get('mode','?')}")
-    print("  用浏览器打开即可使用；离线运行，无需联网。")
+    if media_issues:
+        print(f"  媒体问题：{len(media_issues)} 项（已在页面标注，未静默丢弃）")
+    print("  已内联图片、KaTeX 与字体；离线运行，无需联网。")
 
 
 if __name__ == '__main__':

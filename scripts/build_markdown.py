@@ -9,7 +9,62 @@
     python build_markdown.py route_data.json output.md
 """
 import json
+import os
 import sys
+
+
+def _load_media_module():
+    import importlib.util as _ilu
+    here = os.path.dirname(os.path.abspath(__file__))
+    spec = _ilu.spec_from_file_location('media', os.path.join(here, 'media.py'))
+    module = _ilu.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _escape_table_cell(value):
+    return str(value).replace('\\', '\\\\').replace('|', '\\|').replace('\n', ' ').strip()
+
+
+def render_media_block(block):
+    """把图片/公式/表格块渲染为 Markdown；不可用时给出明确提示，不输出占位符。"""
+    kind = block.get('kind')
+    if kind == 'image':
+        caption = block.get('caption') or block.get('alt') or '图片'
+        if block.get('media_status') == 'unavailable':
+            error = block.get('media_error') or '图片文件不存在'
+            return f"> **图表无法显示：{error}**  \n> {caption}"
+        alt = block.get('alt') or caption
+        src = block.get('src') or ''
+        return f"![{alt}]({src})\n\n*{caption}*"
+    if kind == 'formula':
+        latex = block.get('latex')
+        if not latex and block.get('form') in ('latex_block', 'latex_inline'):
+            latex = block.get('text')
+        if block.get('media_status') == 'unavailable':
+            error = block.get('media_error') or '公式数据不可用'
+            body = f"> **公式无法显示：{error}**"
+            if latex:
+                body += f"\n>\n> `{latex}`"
+            return body
+        if not latex:
+            return "> **公式无法显示：缺少 LaTeX 源。**"
+        if block.get('form') == 'latex_inline':
+            return f"${latex}$"
+        return f"$$\n{latex}\n$$"
+    if kind == 'table':
+        header = block.get('header') or []
+        rows = block.get('rows') or []
+        lines = []
+        if header:
+            lines.append('| ' + ' | '.join(_escape_table_cell(h) for h in header) + ' |')
+            lines.append('| ' + ' | '.join('---' for _ in header) + ' |')
+        for row in rows:
+            lines.append('| ' + ' | '.join(_escape_table_cell(cell) for cell in row) + ' |')
+        table = '\n'.join(lines)
+        caption = block.get('caption')
+        return f"{table}\n\n*{caption}*" if caption else table
+    return block.get('text') or ''
 
 
 def render_block_text(block):
@@ -48,6 +103,9 @@ def render_segment(segment):
     cursor = 0
     parts = []
     for block in blocks:
+        if block.get("kind") in ("image", "table", "formula"):
+            parts.append(render_media_block(block))
+            continue
         text = block.get("text") or ""
         at = original.find(text, cursor)
         if at < 0:
@@ -83,6 +141,11 @@ def main():
         sys.exit(1)
     with open(sys.argv[1], "r", encoding="utf-8") as file:
         data = json.load(file)
+    base_dirs = [os.path.dirname(os.path.abspath(sys.argv[2])),
+                 os.path.dirname(os.path.abspath(sys.argv[1])), os.getcwd()]
+    prior_issues = list(data.get("media_issues") or [])
+    data, media_issues = _load_media_module().prepare_media_assets(data, base_dirs)
+    data["media_issues"] = prior_issues + media_issues
     markdown = render_markdown(data)
     with open(sys.argv[2], "w", encoding="utf-8", newline="\n") as file:
         file.write(markdown)

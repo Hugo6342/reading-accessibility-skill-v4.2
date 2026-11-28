@@ -1,15 +1,15 @@
-# HTML 阅读器呈现与交互规范（V4.1）
+# HTML 阅读器呈现与交互规范（V4.2）
 
 仅在实际生成或修改 HTML 阅读器时读取。语义判断、比例复核和标题识别以 `routing.md` 为唯一权威来源，本文件不重新判断重要性。
 
-## 媒体与公式呈现（V4.1）
+## 媒体与公式呈现（V4.2）
 
 - 语义块可携带 `kind`（text/image/table/formula），与 `role`、`priority` 三者独立：图片不等于跳读，公式不等于精读。媒体随所在策略区域呈现；跳读区域内的媒体展开后必须完整可见。
-- 图片：`<figure>` + `<img>`（data URI 或本地相对路径，禁止运行时联网外链）；默认完整显示，`max-width:100%` 不被裁切；点击可放大；图题用 `<figcaption>`。
+- 图片：生成 HTML 时由 `scripts/media.py::prepare_media_assets` 解析本地路径并内联为 `data:image/...;base64`；`<figure>` + `<img>` 默认完整显示，`max-width:100%` 不被裁切，点击可放大，图题用 `<figcaption>`；`img.onerror` 兜底为“图表无法显示”提示，不留破图。
 - 表格：`.table-wrap` 局部横向滚动，宽表格不造成整页横向溢出；保留表头、行列与合并语义由数据提供。
-- 公式：优先原生 MathML（内置极小 LaTeX→MathML 转换器，覆盖 ^ _ \frac \sqrt 希腊字母与常用算子）；转换失败时回退为可复制的原始 LaTeX 文本（`.formula-fallback`），不得显示空白。公式块不参与文本断句。零第三方运行时依赖，不引入 KaTeX/MathJax CDN。
-- 原始公式源以 `.formula-source` 保留在 DOM 中（默认隐藏，aria-hidden），保证可复制与保真。
-- 无法渲染的媒体以可读占位文本明确标注，不静默删除。
+- 公式：全部交给仓库内置的离线 KaTeX（`assets/vendor/katex`）渲染，`throwOnError:true`，不使用自制 MathML 转换器，也不访问任何 CDN。排版失败时显示“公式无法排版：<原因>”并完整给出可复制的原始 LaTeX，绝不显示半截公式或空白。公式块不参与文本断句。
+- 成功渲染时原始公式源仍以 `.formula-source` 保留在 DOM 中（默认隐藏，aria-hidden），保证可复制与保真。
+- 无法内联或渲染的媒体以可读提示明确标注（“图表无法显示/公式无法排版”），不静默删除、不降级为看似正文的 `[图1]`。
 
 ## 呈现
 

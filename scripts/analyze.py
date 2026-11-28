@@ -192,15 +192,18 @@ def _build_blocks_from_analysis(paragraph, analysis_blocks):
         }
         if kind and kind != "text":
             media_block, err = _media.normalize_media_block(b)
+            block["kind"] = kind
+            for field in ("src", "alt", "caption", "rows", "header",
+                          "form", "latex", "mathml", "width", "height"):
+                if field in media_block:
+                    block[field] = media_block[field]
             if err:
+                # 校验失败仍保留媒体块与 kind，标记不可用并传播原因，不降级为普通文本。
+                block["media_status"] = "unavailable"
+                block["media_error"] = err
                 media_dropped.append({"reason": err, "kind": kind})
-                # 回退为纯文本块：媒体数据缺失时不得静默删除正文
             else:
-                block["kind"] = kind
-                for field in ("src", "alt", "caption", "rows", "header",
-                              "form", "latex", "mathml", "width", "height"):
-                    if field in media_block:
-                        block[field] = media_block[field]
+                block.setdefault("media_status", "ready")
         blocks.append(block)
     if media_dropped:
         block_media_dropped.append(media_dropped)
@@ -302,6 +305,8 @@ def _merge_adjacent_skip_blocks(blocks):
         prev = merged[-1]
         if (prev["priority"] == "跳读" and b["priority"] == "跳读"
                 and prev["role"] == b["role"]
+                and prev.get("kind") in (None, "text")
+                and b.get("kind") in (None, "text")
                 and not _is_structural_block(prev) and not _is_structural_block(b)):
             # 合并
             prev["text"] = prev["text"] + b["text"]
@@ -456,6 +461,8 @@ def _build_modules(segments):
     seen, modules = set(), []
     for seg in segments:
         for b in seg["blocks"]:
+            if b.get("kind") in ("image", "table", "formula"):
+                continue
             role = b.get("role")
             if not role or role in seen or _is_structural_block(b):
                 continue
@@ -481,6 +488,7 @@ def route_text(text, goal="general", high_risk=False, analysis=None,
     返回复核状态；Agent 复核结果通过 analysis["review"] / analysis["skip_review"] 传入。
     """
     paras = split_paragraphs(text)
+    block_media_dropped.clear()
 
     # 无 Agent 分析 → 保守模式
     if analysis is None:
@@ -548,7 +556,6 @@ def route_text(text, goal="general", high_risk=False, analysis=None,
         })
 
     all_blocks = [b for seg in segments for b in seg["blocks"]]
-    block_media_dropped.clear()
     emphasis_diagnostic = _sanitize_emphasis(all_blocks, text)
     configured = analysis.get("focus_threshold") if isinstance(analysis, dict) else None
     if isinstance(configured, (int, float)) and not isinstance(configured, bool) and 0 < configured <= 1:
@@ -558,6 +565,8 @@ def route_text(text, goal="general", high_risk=False, analysis=None,
     else:
         threshold = DEFAULT_FOCUS_THRESHOLD
     diagnostic = _diagnostic(segments, threshold)
+    media_issues = [item for group in block_media_dropped for item in group]
+    diagnostic["media"] = {"issues": media_issues}
     review = _review_state(diagnostic, analysis)
     diagnostic["review"] = review
     diagnostic["emphasis"] = emphasis_diagnostic

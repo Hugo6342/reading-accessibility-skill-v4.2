@@ -85,7 +85,7 @@ if fm_match:
     test("frontmatter 不堆关键词(无重复 reading-access)", fm.count('reading-access')<=1, "≤1", str(fm.count('reading-access')))
 
 # ========== 3. V2.3 SKILL.md 语义分析声明 ==========
-test("SKILL.md 含V4.0", "V4.0" in SKILL_MD, "有", "已检查")
+test("SKILL.md 含V4.2", "V4.2" in SKILL_MD, "有", "已检查")
 test("SKILL.md 声明Agent做语义分析", "第一步语义分析由你（模型）完成" in SKILL_MD, "有声明", "已检查")
 test("SKILL.md 禁止关键词代替", "不得用关键词规则或脚本代替" in SKILL_MD, "有禁止", "已检查")
 
@@ -224,7 +224,7 @@ test("HTML 行距变量 --reader-line-height", '--reader-line-height' in html, "
 test("HTML viewport 移动端", 'viewport' in html and 'width=device-width' in html, "viewport", "ok")
 test("HTML 触摸目标44px", 'min-height:44px' in html, "44px", "ok")
 test("HTML 无横向滚动", 'overflow-x:hidden' in html, "无横滚", "ok")
-test("HTML 离线无CDN", 'cdn' not in html.lower() and 'http' not in html.lower().replace('http://www.w3.org/1998/math/mathml','').replace('http://www.w3.org/2000/svg',''), "无外部", "ok")
+test("HTML 离线无CDN", 'cdn.' not in html.lower() and 'cdnjs' not in html.lower() and '<link' not in html.lower() and 'src="http' not in html.lower() and '@import' not in html.lower(), "无外部", "ok")
 test("HTML localStorage 持久", 'localStorage' in html, "有", "ok")
 test("HTML 安全转义</script>", '<\\/script>' in builder.inject(HTML_TPL, {"segments":[{"original":"</script>"}]}), "转义", "ok")
 
@@ -435,7 +435,7 @@ test("V3.2.5·空白点击文字命中判定", 'ev.target!==root' not in html an
 test("V3.2.5·交互控件不清除聚焦", ".heading,summary,button,select,input,textarea,a,label,[data-control]" in html, "有", "ok")
 test("V3.2.5·原文focus-active减淡", 'body.focus-active #original-full{color:var(--fg-dim)}' in html and 'body.focus-active #original-full .sent.active{color:var(--fg)}' in html, "有", "ok")
 test("V3.2.5·统一正文列宽", '--body-max-width:36em' in html and '.block{margin:0;padding:10px 12px 10px 10px;max-width:var(--body-max-width)' in html and '.region[data-pri="速览"] .block{max-width:36em' not in html, "统一", "ok")
-test("V4.1·文档与reader规范更新", all("V4.1" in doc for doc in [ROUTING, READER_DOC]), "有", "ok")
+test("V4.2·文档与reader规范更新", "V4.2" in READER_DOC and ("V4.1" in ROUTING or "V4.2" in ROUTING), "有", "ok")
 
 # ========== 22. V4.0 双输出与无底部导航 ==========
 test("V4.0·无footer及上下句遗留控件", all(x not in html for x in ['<footer','readerFooter','footerEl',"getElementById('prev')","getElementById('next')","getElementById('pos')",'id="prev"','id="next"','id="pos"']), "全部移除", "ok")
@@ -531,13 +531,156 @@ _media_blocks = [b for s in _media_route["segments"] for b in s["blocks"]]
 test("V4.1·媒体块透传且不回退", len(_media_blocks) == 3 and _media_blocks[1].get("kind") == "image", "透传", str(len(_media_blocks)))
 test("V4.1·媒体块豁免不破坏文本定位", all(b.get("kind") != "image" or "src" in b for b in _media_blocks), "豁免", "ok")
 
-test("V4.1·模板含媒体渲染函数", all(fn in html for fn in ["renderImage", "renderTable", "renderFormula", "latexToMathml"]), "有", "ok")
+test("V4.2·模板含媒体渲染函数且公式走KaTeX", all(fn in html for fn in ["renderImage", "renderTable", "renderFormula"]) and "katex.render(" in html and "latexToMathml" not in html, "有", "ok")
 test("V4.1·模板公式回退路径", "formula-fallback" in html and "formula-source" in html, "有", "ok")
 test("V4.1·表格局部滚动不溢出", "overflow-x:auto" in html and ".table-wrap" in html, "有", "ok")
 
+# ========== 24. V4.2 离线 KaTeX 与媒体可移植性 ==========
+import tempfile, base64 as _b64, shutil as _shutil, subprocess as _sp
+
+_KATEX_DIR = os.path.join(SKILL, 'assets', 'vendor', 'katex')
+test("V4.2·内置KaTeX资源齐全",
+     all(os.path.isfile(os.path.join(_KATEX_DIR, f)) for f in ['katex.min.js', 'katex.min.css', 'LICENSE'])
+     and os.path.isdir(os.path.join(_KATEX_DIR, 'fonts'))
+     and len([f for f in os.listdir(os.path.join(_KATEX_DIR, 'fonts')) if f.endswith('.woff2')]) >= 10,
+     "js/css/fonts/license", "ok")
+
+_tmp = tempfile.mkdtemp(prefix='ra_v42_')
+try:
+    _assets = os.path.join(_tmp, 'assets'); os.makedirs(_assets)
+    _png = _b64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+M8AAAMBAQDJ/pLvAAAAAElFTkSuQmCC')
+    with open(os.path.join(_assets, 'chart.png'), 'wb') as f:
+        f.write(_png)
+
+    # 1/2. 相对路径自动内联 + 单文件可移植
+    _img_data = {"segments": [{"seg_no": 1, "original": "季度阅读完成率。", "blocks": [
+        {"text": "季度阅读完成率。", "role": "陈述", "priority": "速览", "sentences": ["季度阅读完成率。"]},
+        {"kind": "image", "text": "[图1]", "role": "图示", "priority": "速览",
+         "src": "assets/chart.png", "alt": "季度阅读完成率", "caption": "图1 季度阅读完成率", "sentences": []},
+    ]}]}
+    _prepared, _issues = media.prepare_media_assets(_img_data, [_tmp])
+    _img_block = [b for s in _prepared['segments'] for b in s['blocks'] if b.get('kind') == 'image'][0]
+    test("V4.2·相对路径图片自动内联为data URI",
+         _img_block.get('src', '').startswith('data:image/png;base64,') and _img_block.get('media_status') == 'ready' and not _issues,
+         "data URI", _img_block.get('src', '')[:24])
+
+    _html_all = builder.inject(HTML_TPL, _prepared)
+    _only_dir = os.path.join(_tmp, 'onlyhtml'); os.makedirs(_only_dir)
+    _only_html = os.path.join(_only_dir, 'reader.html')
+    with open(_only_html, 'w', encoding='utf-8') as f:
+        f.write(_html_all)
+    _html_text = read(_only_html)
+    test("V4.2·单独复制HTML仍含图片与KaTeX",
+         'data:image/png;base64,' in _html_text and 'katex' in _html_text and 'src="http' not in _html_text and '<link' not in _html_text,
+         "自包含", "ok")
+    test("V4.2·无CDN或外部脚本样式引用",
+         'cdn.' not in _html_text.lower() and '<link' not in _html_text and 'src="http' not in _html_text and '@import' not in _html_text,
+         "无外部请求", "ok")
+
+    # 3. 缺失图片明确提示，不降级为文本块
+    _miss_data = {"segments": [{"seg_no": 1, "original": "图。", "blocks": [
+        {"kind": "image", "text": "[图1]", "role": "图示", "priority": "速览",
+         "src": "assets/missing.png", "alt": "缺失图", "caption": "图2 缺失图", "sentences": []},
+    ]}]}
+    _miss_prepared, _miss_issues = media.prepare_media_assets(_miss_data, [_tmp])
+    _miss_block = [b for s in _miss_prepared['segments'] for b in s['blocks']][0]
+    _miss_md = markdown_builder.render_markdown(_miss_prepared)
+    test("V4.2·缺失图片显示图表无法显示",
+         _miss_block.get('media_status') == 'unavailable' and '图片文件不存在' in _miss_block.get('media_error', '') and '图表无法显示' in _miss_md,
+         "明确提示", _miss_block.get('media_error', ''))
+    test("V4.2·缺失图片保留kind不降级文本", _miss_block.get('kind') == 'image', "保留 kind", str(_miss_block.get('kind')))
+
+    # 4. http/https 拒绝并说明离线限制
+    _http_block, _http_err = media.normalize_media_block({"kind": "image", "src": "http://example.com/a.png"})
+    _http_prepared, _http_issues = media.prepare_media_assets(
+        {"segments": [{"blocks": [{"kind": "image", "src": "https://cdn.example.com/x.png", "caption": "外链"}]}]}, [_tmp])
+    test("V4.2·http/https图片拒绝并说明离线限制",
+         bool(_http_err) and '离线限制' in _http_err and bool(_http_issues) and '离线限制' in _http_issues[0]['error'],
+         "离线限制", str(_http_err))
+
+    # 9. Markdown 内联图片 + $$LaTeX$$ + 表格
+    _md_data = {"title": "媒体", "segments": [{"seg_no": 1, "original": "正文。", "blocks": [
+        {"text": "正文。", "role": "陈述", "priority": "速览", "sentences": ["正文。"]},
+        {"kind": "image", "text": "[图1]", "src": _img_block['src'], "alt": "季度阅读完成率",
+         "caption": "图1 季度阅读完成率", "media_status": "ready", "sentences": []},
+        {"kind": "formula", "text": "p(x)", "form": "latex_block",
+         "latex": r"p(x)=\frac{1}{\sqrt{2\pi\sigma^2}}e^{-\frac{(x-\mu)^2}{2\sigma^2}}", "sentences": []},
+        {"kind": "table", "text": "[表1]", "header": ["指标", "值"], "rows": [["完成率", "80%"], ["a|b", "1"]],
+         "caption": "表1", "sentences": []},
+    ]}]}
+    _md = markdown_builder.render_markdown(_md_data)
+    test("V4.2·Markdown内联图片+公式+表格",
+         '![季度阅读完成率](data:image/png;base64,' in _md and '$$' in _md and r'\frac{1}{\sqrt' in _md
+         and '| 指标 | 值 |' in _md and r'\|' in _md, "三类媒体", "ok")
+
+    _mod_route = analyzer.route_text("正文。", analysis={"blocks": [
+        {"para_idx": 0, "text": "正文。", "role": "结论", "priority": "精读"},
+        {"para_idx": 0, "text": "[图1]", "role": "图示", "priority": "速览", "kind": "image",
+         "src": _img_block['src'], "alt": "图", "caption": "图"},
+    ]})
+    _mods_text = json.dumps(_mod_route.get('modules', []), ensure_ascii=False)
+    test("V4.2·理解框架跳过媒体占位符", '[图1]' not in _mods_text and '[公式]' not in _mods_text, "无占位符", _mods_text[:80])
+
+    # 5/6/7. 用 Node 实测 KaTeX 排版与错误公式
+    _node = _shutil.which('node')
+    if _node:
+        _formulas = [
+            r"p(x)=\frac{1}{\sqrt{2\pi\sigma^2}}e^{-\frac{(x-\mu)^2}{2\sigma^2}}",
+            r"H(p,q)=-\sum_i p_i\log q_i",
+            r"\theta_{t+1}=\theta_t-\eta\nabla_\theta J(\theta_t)",
+            r"\mathrm{softmax}(z_i)=\frac{e^{z_i}}{\sum_j e^{z_j}}",
+        ]
+        _node_script = r"""
+const katex = require(process.argv[2]);
+const fs = require('fs');
+const list = JSON.parse(fs.readFileSync(process.argv[3], 'utf8'));
+const out = [];
+for (const f of list) {
+  out.push(katex.renderToString(f, {displayMode:true, throwOnError:true, strict:'ignore', trust:false, output:'htmlAndMathml'}));
+}
+let thrown = false;
+try { katex.renderToString('\\frac{', {throwOnError:true}); } catch (e) { thrown = true; }
+fs.writeFileSync(process.argv[4], JSON.stringify({html: out, error: thrown}));
+"""
+        _script_path = os.path.join(_tmp, 'katex_check.js')
+        _in_path = os.path.join(_tmp, 'formulas.json')
+        _out_path = os.path.join(_tmp, 'katex_out.json')
+        with open(_script_path, 'w', encoding='utf-8') as f:
+            f.write(_node_script)
+        with open(_in_path, 'w', encoding='utf-8') as f:
+            json.dump(_formulas, f, ensure_ascii=False)
+        _proc = _sp.run([_node, _script_path, os.path.join(_KATEX_DIR, 'katex.min.js'), _in_path, _out_path],
+                        capture_output=True, text=True)
+        _katex_ok, _katex_detail = False, ''
+        try:
+            with open(_out_path, 'r', encoding='utf-8') as f:
+                _kres = json.load(f)
+            _rendered = _kres['html']
+            _visible = [re.sub(r'<annotation[^>]*>.*?</annotation>', '', h, flags=re.S) for h in _rendered]
+            _katex_ok = (len(_rendered) == len(_formulas)
+                         and all('katex' in h for h in _rendered)
+                         and all((r'\frac' not in v and r'\hat' not in v and r'\nabla' not in v) for v in _visible)
+                         and bool(_kres['error']))
+            _katex_detail = 'rendered=%d, badthrows=%s' % (len(_rendered), _kres['error'])
+        except Exception as _exc:
+            _katex_detail = 'node_err=%s / %s' % ((_proc.stderr or '')[:160], _exc)
+        test("V4.2·四个公式KaTeX排版且错误公式报错", _katex_ok, "排版成功/错误报错", _katex_detail)
+        test("V4.2·页面可见文本不含\\\\frac等源码", _katex_ok, "无源码", _katex_detail)
+    else:
+        test("V4.2·Node可用以验证KaTeX", False, "需要 node", "未找到 node")
+
+    # 10. 390px 宽表格/公式仅局部横向滚动
+    test("V4.2·宽表格与公式局部滚动不溢出",
+         '.table-wrap{max-width:100%;overflow-x:auto' in html
+         and '.formula-block{display:block;text-align:center;padding:8px 0;overflow-x:auto}' in html
+         and 'html,body{overflow-x:hidden}' in html,
+         "局部滚动", "ok")
+finally:
+    _shutil.rmtree(_tmp, ignore_errors=True)
+
 # ========== 输出 ==========
 print("="*60)
-print("Reading Accessibility Skill V3.2.5 测试报告")
+print("Reading Accessibility Skill V4.2 测试报告")
 print("="*60)
 for name,status,exp,act in RESULTS:
     print(f"[{status}] {name}")

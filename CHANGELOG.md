@@ -1,5 +1,13 @@
 # Changelog — reading-accessibility（阅读减负助手）
 
+## v4.2（2026-11-28）
+- 图片自动解析本地路径并内联为 data URI，生成的 HTML 单文件复制到任意目录仍可显示
+- 公式全部改用仓库内置离线 KaTeX 渲染（CSS/JS/字体自包含），移除自制 LaTeX→MathML 转换器与所有 CDN 依赖
+- 公式排版失败显示“公式无法排版：原因”并保留可复制原始 LaTeX，不输出半截公式；图片加载失败显示“图表无法显示”，不留破图
+- analyze 媒体校验失败保留 `kind` 并标记 `media_status:"unavailable"`、`media_error`，不再静默降级为普通文本
+- Markdown 输出内联图片、`$$LaTeX$$` 与 Markdown 表格，并跳过理解框架中的 `[图1]`/`[公式]` 占位符
+- 新增 `scripts/media.py::prepare_media_assets` 统一媒体准备；宽表格与公式在 390px 下仅局部横向滚动
+
 ## v4.0（2026-11-26）
 - 精简 SKILL.md 与高频参考文档：语义、文本变换、HTML、ACS 调试按需加载
 - 默认一次全文语义分析，Markdown/HTML 共用同一 route_data.json；新增 build_markdown.py
