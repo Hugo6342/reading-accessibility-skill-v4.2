@@ -38,18 +38,28 @@ def render_media_block(block):
         src = block.get('src') or ''
         return f"![{alt}]({src})\n\n*{caption}*"
     if kind == 'formula':
+        form = block.get('form')
         latex = block.get('latex')
-        if not latex and block.get('form') in ('latex_block', 'latex_inline'):
+        mathml = block.get('mathml')
+        unicode_text = block.get('text') if form == 'unicode' else None
+        if not unicode_text and form == 'unicode':
+            unicode_text = block.get('alt')
+        if not latex and form in ('latex_block', 'latex_inline'):
             latex = block.get('text')
         if block.get('media_status') == 'unavailable':
             error = block.get('media_error') or '公式数据不可用'
+            source = latex or mathml or unicode_text
             body = f"> **公式无法显示：{error}**"
-            if latex:
-                body += f"\n>\n> `{latex}`"
+            if source:
+                body += f"\n>\n> `{source}`"
             return body
+        if form == 'mathml' and mathml:
+            return str(mathml).strip()
+        if form == 'unicode' and unicode_text:
+            return str(unicode_text)
         if not latex:
             return "> **公式无法显示：缺少 LaTeX 源。**"
-        if block.get('form') == 'latex_inline':
+        if form == 'latex_inline':
             return f"${latex}$"
         return f"$$\n{latex}\n$$"
     if kind == 'table':
@@ -101,25 +111,39 @@ def render_segment(segment):
 
     original = segment.get("original") or ""
     cursor = 0
-    parts = []
+    chunks = []
+    text_buffer = []
+
+    def flush_text():
+        if text_buffer:
+            value = "".join(text_buffer)
+            text_buffer.clear()
+            if value.strip():
+                chunks.append(value)
+
     for block in blocks:
         if block.get("kind") in ("image", "table", "formula"):
-            parts.append(render_media_block(block))
+            # 媒体块前后都要断开，避免 Markdown 表格/公式紧贴在正文行尾。
+            flush_text()
+            rendered = render_media_block(block)
+            if rendered.strip():
+                chunks.append(rendered)
             continue
         text = block.get("text") or ""
         at = original.find(text, cursor)
         if at < 0:
             at = original.find(text)
         if at < 0:
-            parts.append(render_block_text(block))
+            text_buffer.append(render_block_text(block))
             continue
         if at > cursor:
-            parts.append(original[cursor:at])
-        parts.append(render_block_text(block))
+            text_buffer.append(original[cursor:at])
+        text_buffer.append(render_block_text(block))
         cursor = at + len(text)
     if cursor < len(original):
-        parts.append(original[cursor:])
-    return "".join(parts) if parts else original
+        text_buffer.append(original[cursor:])
+    flush_text()
+    return "\n\n".join(chunks) if chunks else original
 
 
 def render_markdown(data, include_modules=True):
@@ -144,8 +168,10 @@ def main():
     base_dirs = [os.path.dirname(os.path.abspath(sys.argv[2])),
                  os.path.dirname(os.path.abspath(sys.argv[1])), os.getcwd()]
     prior_issues = list(data.get("media_issues") or [])
-    data, media_issues = _load_media_module().prepare_media_assets(data, base_dirs)
-    data["media_issues"] = prior_issues + media_issues
+    media_module = _load_media_module()
+    data, media_issues = media_module.prepare_media_assets(
+        data, base_dirs, allowed_roots=base_dirs)
+    data["media_issues"] = media_module.dedupe_media_issues(prior_issues + media_issues)
     markdown = render_markdown(data)
     with open(sys.argv[2], "w", encoding="utf-8", newline="\n") as file:
         file.write(markdown)

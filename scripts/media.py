@@ -101,12 +101,37 @@ def _is_local_image_path(src):
 def _image_path_candidates(src, base_dirs):
     """按优先级列出可能的本地路径：绝对路径直接使用，相对路径依次拼接 base_dirs。"""
     src_path = Path(src)
-    if src_path.is_absolute() or re.match(r"^[a-zA-Z]:[\\/]", src):
+    if (src_path.is_absolute() or re.match(r"^[a-zA-Z]:[\\/]", src)
+            or src.startswith(("/", "\\"))):
         return [src_path]
-    candidates = []
-    for base in base_dirs:
-        candidates.append(Path(base) / src)
-    return candidates
+    return [Path(base) / src for base in base_dirs]
+
+
+def _is_within(path, roots):
+    return any(path == root or root in path.parents for root in roots)
+
+
+def resolve_allowed_image(src, base_dirs, allowed_roots):
+    """解析图片路径并确保最终 realpath 位于 allowed_roots 内。
+
+    返回 (path, error)。相对路径中的 ``..`` 与软链接都会经由 Path.resolve()
+    解析后再做目录包含判断，因此无法越出授权目录。
+    """
+    resolved_roots = [Path(root).resolve() for root in allowed_roots if root is not None]
+    outside = False
+    for candidate in _image_path_candidates(src, base_dirs):
+        try:
+            resolved = candidate.resolve()
+        except OSError:
+            continue
+        if not resolved.is_file():
+            continue
+        if _is_within(resolved, resolved_roots):
+            return resolved, None
+        outside = True
+    if outside:
+        return None, "图片路径超出允许目录：%s" % src
+    return None, "图片文件不存在：%s" % src
 
 
 def _read_as_data_uri(path):
@@ -124,14 +149,20 @@ def _read_as_data_uri(path):
     return "data:%s;base64,%s" % (mime, encoded), None
 
 
-def prepare_media_assets(data, base_dirs=None):
+def prepare_media_assets(data, base_dirs=None, allowed_roots=None, asset_roots=None):
     """深拷贝 route 数据，把图片块解析并内联为 data URI。
 
+    base_dirs 是相对路径的候选基准目录；allowed_roots 是允许读取的目录白名单，
+    缺省时等同于 base_dirs；asset_roots 为显式 --asset-root 授权目录。
     返回 (new_data, issues)。issues 记录无法内联的图片，供 HTML / Markdown 明确提示。
     绝不把失败图片降级为普通文本块，避免出现莫名的 [图1] 占位。
     """
     out_data = copy.deepcopy(data)
     base_dirs = [Path(p) for p in (base_dirs or []) if p is not None]
+    roots = [p for p in (list(allowed_roots or []) + list(asset_roots or [])) if p is not None]
+    if not roots:
+        roots = list(base_dirs)
+    roots = [Path(p) for p in roots]
     issues = []
 
     for seg in out_data.get("segments") or []:
@@ -159,13 +190,11 @@ def prepare_media_assets(data, base_dirs=None):
                 issues.append(_media_issue(block, original_src, error))
                 continue
 
-            candidates = _image_path_candidates(original_src, base_dirs)
-            found = next((c for c in candidates if c.is_file()), None)
-            if found is None:
-                error = "图片文件不存在：%s" % original_src
+            found, path_error = resolve_allowed_image(original_src, base_dirs, roots)
+            if path_error:
                 block["media_status"] = "unavailable"
-                block["media_error"] = error
-                issues.append(_media_issue(block, original_src, error))
+                block["media_error"] = path_error
+                issues.append(_media_issue(block, original_src, path_error))
                 continue
 
             data_uri, error = _read_as_data_uri(found)
@@ -190,6 +219,23 @@ def _media_issue(block, src, error):
         "caption": block.get("caption"),
         "alt": block.get("alt"),
     }
+
+
+def dedupe_media_issues(issues):
+    """按 kind + src + error(reason) 去重，避免同一外链/缺失图片被重复记录。"""
+    seen = set()
+    result = []
+    for issue in issues or []:
+        key = (
+            issue.get("kind"),
+            issue.get("src"),
+            issue.get("error") or issue.get("reason"),
+        )
+        if key in seen:
+            continue
+        seen.add(key)
+        result.append(issue)
+    return result
 
 
 

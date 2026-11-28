@@ -216,10 +216,43 @@ function renderFormulaUnavailable(el,error,latex){
 function renderLatexFallback(el,latex,error){
   renderFormulaUnavailable(el,latex?error||'LaTeX 解析失败':error,latex);
 }
+const MATHML_TAGS=new Set(['math','mrow','mi','mn','mo','mtext','mspace','mfrac','msqrt','mroot','msup','msub','msubsup','munder','mover','munderover','mtable','mtr','mtd','mstyle','mpadded','mphantom','menclose','mfenced','semantics','annotation','annotation-xml','merror']);
+const MATHML_ATTRS=new Set(['display','displaystyle','mathvariant','mathsize','mathcolor','mathbackground','stretchy','fence','separator','lspace','rspace','linethickness','columnalign','rowalign','columnspacing','rowspacing','columnlines','rowlines','frame','notation','encoding','xmlns','accent','accentunder','movablelimits','largeop','minsize','maxsize','scriptlevel','lquote','rquote','width','height','depth','voffset']);
+function sanitizeMathML(source){
+  // 只解析为 XML，不执行；再按标签/属性白名单清理，避免未校验 innerHTML 注入。
+  const doc=new DOMParser().parseFromString('<math xmlns="http://www.w3.org/1998/Math/MathML">'+String(source)+'</math>','application/xml');
+  if(doc.getElementsByTagName('parsererror').length)throw new Error('MathML 解析失败');
+  const math=doc.documentElement;
+  (function clean(node){
+    Array.from(node.children).forEach(child=>{
+      if(!MATHML_TAGS.has(child.localName)){child.remove();return}
+      Array.from(child.attributes).forEach(attr=>{
+        if(!MATHML_ATTRS.has(attr.name))child.removeAttribute(attr.name);
+      });
+      clean(child);
+    });
+  })(math);
+  return math;
+}
 function renderFormula(el,b){
   if(b.media_status==='unavailable'){
     renderFormulaUnavailable(el,b.media_error||'公式数据不可用',b.latex);
     return;
+  }
+  if(b.form==='mathml'&&b.mathml){
+    try{
+      const math=sanitizeMathML(b.mathml);
+      math.setAttribute('display','block');
+      el.appendChild(document.importNode(math,true));
+      renderLatexSource(el,b.mathml);
+    }catch(error){
+      renderFormulaUnavailable(el,'MathML 无法显示：'+error.message,b.mathml);
+    }
+    return;
+  }
+  if(b.form==='unicode'&&(b.text||b.alt)){
+    const span=document.createElement('span');span.className='formula-fallback';
+    span.textContent=b.text||b.alt;el.appendChild(span);return;
   }
   const latex=b.latex||'';
   if(!latex){

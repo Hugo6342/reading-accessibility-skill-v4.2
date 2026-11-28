@@ -226,7 +226,7 @@ test("HTML 触摸目标44px", 'min-height:44px' in html, "44px", "ok")
 test("HTML 无横向滚动", 'overflow-x:hidden' in html, "无横滚", "ok")
 test("HTML 离线无CDN", 'cdn.' not in html.lower() and 'cdnjs' not in html.lower() and '<link' not in html.lower() and 'src="http' not in html.lower() and '@import' not in html.lower(), "无外部", "ok")
 test("HTML localStorage 持久", 'localStorage' in html, "有", "ok")
-test("HTML 安全转义</script>", '<\\/script>' in builder.inject(HTML_TPL, {"segments":[{"original":"</script>"}]}), "转义", "ok")
+test("HTML 安全转义</script>", '\\u003c/script>' in builder.inject(HTML_TPL, {"segments":[{"original":"</script>"}]}) and '\\u003c/SCRIPT' in builder.inject(HTML_TPL, {"segments":[{"original":"</SCRIPT>"}]}), "转义", "ok")
 
 # V2.3 视觉分层
 test("HTML 减淡用--fg-dim颜色变量", '--fg-dim' in html, "有", "ok")
@@ -677,6 +677,135 @@ fs.writeFileSync(process.argv[4], JSON.stringify({html: out, error: thrown}));
          "局部滚动", "ok")
 finally:
     _shutil.rmtree(_tmp, ignore_errors=True)
+
+# ========== 25. V4.3 合并阻断项复核修复 ==========
+# A. inject 顺序与占位符污染 / 脚本注入
+_poison_text = "正文包含 __KATEX_JS__ 与 __KATEX_CSS__ 两个词。"
+_poison = builder.inject(HTML_TPL, {"segments": [{"seg_no": 1, "original": _poison_text,
+                                                   "blocks": [{"text": _poison_text}]}]})
+_poison_match = re.search(r'const DATA=(\{.*?\});\n', _poison, re.S)
+_poison_data = json.loads(_poison_match.group(1)) if _poison_match else {}
+test("V4.3·正文KaTeX占位符不被替换",
+     _poison.count('__KATEX_JS__') >= 1 and _poison.count('__KATEX_CSS__') >= 1
+     and _poison_match is not None and len(_poison_match.group(1)) < 2000, "数据内保留",
+     "js=%d css=%d data_len=%d" % (_poison.count('__KATEX_JS__'), _poison.count('__KATEX_CSS__'),
+                                    len(_poison_match.group(1)) if _poison_match else -1))
+test("V4.3·占位符污染后正文完整可解析",
+     _poison_data.get('segments', [{}])[0].get('original') == _poison_text, "逐字保留", str(_poison_data)[:80])
+
+_payload = "</SCRIPT><svg onload=document.body.dataset.pwned=1></svg>"
+_xss = builder.inject(HTML_TPL, {"segments": [{"original": _payload}]})
+test("V4.3·大小写SCRIPT与SVG被转义",
+     '\\u003c/SCRIPT' in _xss and '\\u003csvg' in _xss and '<svg onload' not in _xss, "全部转义", "ok")
+_u2028 = builder.inject(HTML_TPL, {"segments": [{"original": "a\u2028b\u2029c"}]})
+test("V4.3·U+2028/U+2029被转义", 'a\\u2028b\\u2029c' in _u2028, "转义", "ok")
+
+# B. Markdown 媒体块前后空行分隔
+_md3_data = {"title": "媒体", "segments": [{"seg_no": 1, "original": "普通表格汇总了基线、干预和差值。", "blocks": [
+    {"text": "普通表格汇总了基线、干预和差值。", "role": "陈述", "priority": "速览",
+     "sentences": ["普通表格汇总了基线、干预和差值。"]},
+    {"kind": "table", "text": "[表1]", "role": "表格", "priority": "速览",
+     "header": ["指标", "基线", "干预", "差值"], "rows": [["完成率", "62%", "71%", "+9 pp"]],
+     "caption": "表1 普通表格", "sentences": []},
+    {"kind": "formula", "text": "[公式1]", "role": "公式", "priority": "速览", "form": "latex_block",
+     "latex": r"p(x)=\frac{1}{\sqrt{2\pi\sigma^2}}e^{-\frac{(x-\mu)^2}{2\sigma^2}}", "sentences": []},
+]}]}
+_md3 = markdown_builder.render_markdown(_md3_data)
+test("V4.3·Markdown表格前有独立空行块",
+     '\n\n| 指标 |' in _md3 and '差值。| 指标' not in _md3, "独立块", "ok")
+test("V4.3·Markdown公式独立成块",
+     '\n\n$$\n' in _md3 and '$$$$\n' not in _md3, "独立块", "ok")
+
+_pandoc = _shutil.which('pandoc')
+if _pandoc:
+    _tmp_md = tempfile.mkdtemp(prefix='ra_v43_md_')
+    try:
+        _md3_path = os.path.join(_tmp_md, 'v43_media.md')
+        _md3_html = os.path.join(_tmp_md, 'v43_media.html')
+        with open(_md3_path, 'w', encoding='utf-8') as f:
+            f.write(_md3)
+        _pdoc = _sp.run([_pandoc, _md3_path, '-f', 'gfm+tex_math_dollars', '-t', 'html', '--mathml', '-o', _md3_html],
+                        capture_output=True, text=True)
+        _pandoc_html = read(_md3_html) if os.path.isfile(_md3_html) else ''
+        test("V4.3·Pandoc解析生成表格与公式",
+             _pdoc.returncode == 0 and '<table>' in _pandoc_html and '<math' in _pandoc_html, "table+math", _pdoc.stderr[:120])
+    finally:
+        _shutil.rmtree(_tmp_md, ignore_errors=True)
+else:
+    test("V4.3·Pandoc解析（无Pandoc时跳过）", True, "skip", "pandoc 未安装")
+
+# C. --from-text 跨目录图片
+_tmp3 = tempfile.mkdtemp(prefix='ra_v43_fromtext_')
+try:
+    _in_dir = os.path.join(_tmp3, 'input'); os.makedirs(_in_dir)
+    _out_dir = os.path.join(_tmp3, 'out'); os.makedirs(_out_dir)
+    _other_cwd = os.path.join(_tmp3, 'cwd'); os.makedirs(_other_cwd)
+    with open(os.path.join(_in_dir, 'chart.svg'), 'w', encoding='utf-8') as f:
+        f.write('<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"></svg>')
+    _input_txt = os.path.join(_in_dir, 'input.txt')
+    with open(_input_txt, 'w', encoding='utf-8') as f:
+        f.write('正文一句。')
+    _analysis_json = os.path.join(_in_dir, 'analysis.json')
+    with open(_analysis_json, 'w', encoding='utf-8') as f:
+        json.dump({"blocks": [
+            {"para_idx": 0, "text": "正文一句。", "role": "陈述", "priority": "速览"},
+            {"para_idx": 0, "text": "[图1]", "role": "图示", "priority": "速览", "kind": "image",
+             "src": "chart.svg", "alt": "图", "caption": "图1"},
+        ]}, f, ensure_ascii=False)
+    _ft_html = os.path.join(_out_dir, 'reader.html')
+    _ft = _sp.run([sys.executable, os.path.join(SCRIPTS, 'build_reader.py'), '--from-text',
+                   _input_txt, _ft_html, _analysis_json],
+                  cwd=_other_cwd, capture_output=True, text=True, encoding='utf-8')
+    _ft_out = read(_ft_html) if os.path.isfile(_ft_html) else ''
+    test("V4.3·--from-text跨目录图片可内联",
+         _ft.returncode == 0 and 'data:image/svg+xml;base64,' in _ft_out, "data URI", (_ft.stderr or '')[:120])
+finally:
+    _shutil.rmtree(_tmp3, ignore_errors=True)
+
+# D. MathML / Unicode 兼容声明与实现
+test("V4.3·模板支持MathML/Unicode旧格式",
+     "b.form==='mathml'" in html and 'sanitizeMathML' in html and "b.form==='unicode'" in html, "支持", "ok")
+_md_legacy = markdown_builder.render_markdown({"title": "旧格式", "segments": [{"original": "正文。", "blocks": [
+    {"text": "正文。", "priority": "速览", "sentences": ["正文。"]},
+    {"kind": "formula", "text": "m", "form": "mathml", "mathml": "<mrow><mi>x</mi></mrow>", "sentences": []},
+    {"kind": "formula", "text": "u", "form": "unicode", "text": "α + β", "sentences": []},
+]}]})
+test("V4.3·Markdown兼容MathML/Unicode", "<mrow>" in _md_legacy and "α + β" in _md_legacy, "保留", "ok")
+
+# E. 本地图片读取范围限制
+_tmp4 = tempfile.mkdtemp(prefix='ra_v43_scope_')
+try:
+    _allowed = os.path.join(_tmp4, 'allowed'); os.makedirs(_allowed)
+    _inside = os.path.join(_allowed, 'chart.png')
+    with open(_inside, 'wb') as f:
+        f.write(_png)
+    _secret = os.path.join(_tmp4, 'secret.png')
+    with open(_secret, 'wb') as f:
+        f.write(_png)
+
+    def _imgsrc(src):
+        return {"segments": [{"blocks": [{"kind": "image", "src": src, "caption": "c"}]}]}
+
+    _r1 = media.prepare_media_assets(_imgsrc('../secret.png'), [_allowed], allowed_roots=[_allowed])[0]['segments'][0]['blocks'][0]
+    test("V4.3·../越界图片被拒绝", _r1.get('media_status') == 'unavailable' and '超出允许目录' in _r1.get('media_error', ''),
+         "拒绝", _r1.get('media_error', ''))
+    _r2 = media.prepare_media_assets(_imgsrc(_secret), [_allowed], allowed_roots=[_allowed])[0]['segments'][0]['blocks'][0]
+    test("V4.3·未授权绝对路径被拒绝", _r2.get('media_status') == 'unavailable' and '超出允许目录' in _r2.get('media_error', ''),
+         "拒绝", _r2.get('media_error', ''))
+    _r3 = media.prepare_media_assets(_imgsrc(_secret), [_allowed], allowed_roots=[_allowed], asset_roots=[_tmp4])[0]['segments'][0]['blocks'][0]
+    test("V4.3·--asset-root授权后可读取", _r3.get('media_status') == 'ready' and _r3.get('src', '').startswith('data:image/png;base64,'),
+         "允许", str(_r3.get('media_status')))
+    _r4 = media.prepare_media_assets(_imgsrc('chart.png'), [_allowed], allowed_roots=[_allowed])[0]['segments'][0]['blocks'][0]
+    test("V4.3·允许目录内相对路径成功内联", _r4.get('media_status') == 'ready', "允许", str(_r4.get('media_status')))
+finally:
+    _shutil.rmtree(_tmp4, ignore_errors=True)
+
+# F. 媒体问题去重
+_dup = [{"kind": "image", "src": "x.png", "error": "e"},
+        {"kind": "image", "src": "x.png", "error": "e"},
+        {"kind": "image", "src": "y.png", "reason": "r"}]
+test("V4.3·媒体问题按kind+src+error去重", len(media.dedupe_media_issues(_dup)) == 2, "2项", str(len(media.dedupe_media_issues(_dup))))
+test("V4.3·构建入口使用去重函数", 'dedupe_media_issues' in read(os.path.join(SCRIPTS, 'build_reader.py')), "已接入", "ok")
 
 # ========== 输出 ==========
 print("="*60)

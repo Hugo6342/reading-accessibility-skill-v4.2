@@ -1,5 +1,14 @@
 # Changelog — reading-accessibility（阅读减负助手）
 
+## v4.2.1（2026-11-28）
+- 修复 `inject()` 注入顺序：先替换 KaTeX 占位符再注入正文，正文含 `__KATEX_JS__`/`__KATEX_CSS__` 不再破坏页面
+- 正文 JSON 统一转义 `<`（覆盖大小写 `</SCRIPT>`）与 U+2028/U+2029，杜绝脚本注入
+- 修复 Markdown 媒体块分隔：文字、表格、公式之间强制空行，表格/公式不再粘在正文行尾
+- 修复 `--from-text` 图片目录：按输出目录 → 输入目录 → analysis.json 目录 → cwd 查找
+- 恢复旧 `mathml` / `unicode` 公式兼容；MathML 经标签/属性白名单清理后显示
+- 本地图片读取限制在允许目录内：`../` 与软链接经 `resolve()` 后校验，绝对路径需位于允许目录或经 `--asset-root` 授权
+- 媒体问题按 `kind + src + error` 去重
+
 ## v4.2（2026-11-28）
 - 图片自动解析本地路径并内联为 data URI，生成的 HTML 单文件复制到任意目录仍可显示
 - 公式全部改用仓库内置离线 KaTeX 渲染（CSS/JS/字体自包含），移除自制 LaTeX→MathML 转换器与所有 CDN 依赖

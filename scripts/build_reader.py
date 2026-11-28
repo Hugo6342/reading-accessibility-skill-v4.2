@@ -114,65 +114,106 @@ def build_data_from_text(text, title="阅读辅助", analysis=None):
 
 
 def inject(template_html, data, katex_assets=None):
-    """把 data 注入 __READER_DATA__，并把离线 KaTeX 的 CSS/JS 注入模板占位符。"""
-    # 用 json.dumps(ensure_ascii=False) 后再转义 </script> 防止破出脚本块
-    raw = json.dumps(data, ensure_ascii=False)
-    safe = raw.replace('</script>', '<\\/script>')
-    if '__READER_DATA__' not in template_html:
+    """把离线 KaTeX 注入模板占位符，最后再注入正文数据。
+
+    必须先替换 KaTeX 占位符：若先注入正文，正文里恰好出现
+    ``__KATEX_JS__`` / ``__KATEX_CSS__`` 时会被替换成整段 KaTeX 源码，破坏 DATA。
+    正文 JSON 中把所有 ``<`` 转义为 ``\\u003c``，可彻底防住大小写 ``</SCRIPT>``
+    以及任何 HTML 标签注入；同时转义 U+2028/U+2029 保证旧引擎可解析。
+    """
+    if "__READER_DATA__" not in template_html:
         raise ValueError("模板中未找到 __READER_DATA__ 占位符")
-    result = template_html.replace('__READER_DATA__', safe)
-    if '__KATEX_CSS__' in result or '__KATEX_JS__' in result:
+
+    # 1) 先处理模板自身的占位符，绝不能在插入用户数据之后再做替换。
+    result = template_html
+    if "__KATEX_CSS__" in result or "__KATEX_JS__" in result:
         assets = katex_assets if katex_assets is not None else load_katex_assets()
-        result = result.replace('__KATEX_CSS__', assets['css'])
-        result = result.replace('__KATEX_JS__', assets['js'])
-    return result
+        result = result.replace("__KATEX_CSS__", assets["css"])
+        result = result.replace("__KATEX_JS__", assets["js"])
+
+    # 2) 最后注入正文；转义所有尖括号与行分隔符，防止脚本块被提前闭合。
+    raw = json.dumps(data, ensure_ascii=False)
+    safe = (raw.replace("<", "\\u003c")
+               .replace("\u2028", "\\u2028")
+               .replace("\u2029", "\\u2029"))
+    return result.replace("__READER_DATA__", safe)
+
+
+def _extract_asset_roots(argv):
+    """取出 --asset-root DIR / --asset-root=DIR，其余参数保持原顺序。"""
+    roots, cleaned = [], []
+    i = 0
+    while i < len(argv):
+        arg = argv[i]
+        if arg == '--asset-root':
+            if i + 1 >= len(argv):
+                raise SystemExit('--asset-root 需要一个目录参数')
+            roots.append(argv[i + 1])
+            i += 2
+            continue
+        if arg.startswith('--asset-root='):
+            roots.append(arg.split('=', 1)[1])
+            i += 1
+            continue
+        cleaned.append(arg)
+        i += 1
+    return cleaned, roots
 
 
 def main():
-    args = sys.argv[1:]
+    args, asset_roots = _extract_asset_roots(sys.argv[1:])
     if not args:
         print(__doc__)
         sys.exit(1)
 
+    analysis_path = None
     if args[0] == '--from-text':
         if len(args) < 3:
-            print("用法: build_reader.py --from-text input.txt output.html [analysis.json] [template]")
+            print("用法: build_reader.py --from-text input.txt output.html [analysis.json] [template] [--asset-root DIR]")
             sys.exit(1)
-        with open(args[1], 'r', encoding='utf-8') as f:
+        input_path = args[1]
+        with open(input_path, 'r', encoding='utf-8') as f:
             text = f.read()
         analysis = None
         if len(args) > 3 and not args[3].endswith('.html'):
-            with open(args[3], 'r', encoding='utf-8') as f:
+            analysis_path = args[3]
+            with open(analysis_path, 'r', encoding='utf-8') as f:
                 analysis = json.load(f)
         data = build_data_from_text(text, analysis=analysis)
         out_path = args[2]
         tpl_idx = 4 if analysis else 3
         tpl_path = args[tpl_idx] if len(args) > tpl_idx else DEFAULT_TEMPLATE
+        input_dir = os.path.dirname(os.path.abspath(input_path))
     else:
         if len(args) < 2:
-            print("用法: build_reader.py data.json output.html [template]")
+            print("用法: build_reader.py data.json output.html [template] [--asset-root DIR]")
             sys.exit(1)
         with open(args[0], 'r', encoding='utf-8') as f:
             data = json.load(f)
         out_path = args[1]
         tpl_path = args[2] if len(args) > 2 else DEFAULT_TEMPLATE
+        input_dir = os.path.dirname(os.path.abspath(args[0]))
 
     with open(tpl_path, 'r', encoding='utf-8') as f:
         template = f.read()
 
-    data_dir = os.getcwd() if args[0] == '--from-text' else os.path.dirname(os.path.abspath(args[0]))
-    base_dirs = [os.path.dirname(os.path.abspath(out_path)), data_dir, os.getcwd()]
+    analysis_dir = os.path.dirname(os.path.abspath(analysis_path)) if analysis_path else None
+    # 顺序：输出目录 → 输入文件（或 route JSON）目录 → analysis.json 目录 → 当前工作目录
+    base_dirs = [os.path.dirname(os.path.abspath(out_path)), input_dir, analysis_dir, os.getcwd()]
+    base_dirs = [p for p in base_dirs if p]
+    media_module = _load_media_module()
     prior_issues = list(data.get('media_issues') or [])
-    data, media_issues = _load_media_module().prepare_media_assets(data, base_dirs)
-    data['media_issues'] = prior_issues + media_issues
+    data, media_issues = media_module.prepare_media_assets(
+        data, base_dirs, allowed_roots=base_dirs, asset_roots=asset_roots)
+    data['media_issues'] = media_module.dedupe_media_issues(prior_issues + media_issues)
 
     html = inject(template, data)
     with open(out_path, 'w', encoding='utf-8') as f:
         f.write(html)
     print(f"已生成 HTML 阅读器：{out_path}")
     print(f"  段数：{len(data.get('segments', []))}  模式：{data.get('mode','?')}")
-    if media_issues:
-        print(f"  媒体问题：{len(media_issues)} 项（已在页面标注，未静默丢弃）")
+    if data['media_issues']:
+        print(f"  媒体问题：{len(data['media_issues'])} 项（已在页面标注，未静默丢弃）")
     print("  已内联图片、KaTeX 与字体；离线运行，无需联网。")
 
 
